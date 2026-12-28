@@ -28,3 +28,5 @@ mod tests {
         assert_eq!(f.acquire(), Err(Error::Exhausted));
     }
 }
+
+pub mod authority;
