@@ -1,0 +1,13 @@
+[package]
+name = "atto-fencing-cluster-check"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+etcd = ["atto-consensus/etcd"]
+
+[dependencies]
+atto-fencing = { path = ".." }
+atto-consensus = { git = "https://github.com/atto-open-infra/atto-consensus.rs.git", rev = "8b45cbff28d29a4075c9681d5003bdc42fd35a1a" }
+atto-object-store = { git = "https://github.com/atto-open-infra/atto-object-store.rs.git", rev = "401689d9b568f9afca3654e0006a25e2abb3cc9c" }

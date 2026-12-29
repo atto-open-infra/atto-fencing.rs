@@ -1,0 +1,23 @@
+name: Fenced transactions on three etcd members
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  cluster:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-open-infra/atto-consensus.rs
+          ref: 8b45cbff28d29a4075c9681d5003bdc42fd35a1a
+          path: consensus
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y protobuf-compiler
+      - run: cargo clippy --manifest-path integration/Cargo.toml --features etcd --all-targets -- -D warnings
+      - run: bash ../consensus/tests/cluster.sh
+        working-directory: integration

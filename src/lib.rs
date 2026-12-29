@@ -41,3 +41,5 @@ mod tests {
 }
 
 pub mod authority;
+pub mod transaction;
+pub mod worker;
