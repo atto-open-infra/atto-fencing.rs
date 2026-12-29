@@ -172,6 +172,75 @@ pub fn reactivate(
 ) -> Result<Record> {
     change_owner(store, actor, guard, new_owner, Phase::Hibernated)
 }
+/// Optional trusted-coordinator profile. Restrict authority writes to this
+/// interface for protected transfers. Legacy transfer APIs remain available.
+#[cfg(feature = "quorum")]
+pub mod quorum {
+    use super::*;
+    use atto_consensus::{Membership, Transition, Vote};
+    use sha2::{Digest, Sha256};
+    pub struct Proposal {
+        pub transition: Transition,
+        pub parent: Vec<u8>,
+        replacement: Vec<u8>,
+        next: Record,
+        version: Version,
+    }
+    /// Each authorized signer independently reconstructs this proposal from its
+    /// trusted store and checks placement policy before reserving a durable vote.
+    pub fn propose(
+        store: &impl ObjectStore,
+        actor: &str,
+        guard: &Guard,
+        destination: &str,
+    ) -> Result<Proposal> {
+        if !valid_id(destination) || destination == guard.owner {
+            return Err(Error::Invalid);
+        }
+        let (mut next, version) = checked(store, actor, guard, Phase::Active)?;
+        let parent = serde_json::to_vec(&next).map_err(|_| Error::Invalid)?;
+        next.owner = destination.into();
+        next.epoch = next.epoch.checked_add(1).ok_or(Error::Exhausted)?;
+        let replacement = serde_json::to_vec(&next).map_err(|_| Error::Invalid)?;
+        let transition = Transition {
+            actor: actor.into(),
+            owner: destination.into(),
+            next_epoch: next.epoch,
+            parent: Sha256::digest(&parent).into(),
+            replacement: Sha256::digest(&replacement).into(),
+        };
+        Ok(Proposal {
+            transition,
+            parent,
+            replacement,
+            next,
+            version,
+        })
+    }
+    /// Reconstruct the proposed successor at commit time and write only if the
+    /// exact version observed during validation still holds.
+    pub fn transfer(
+        store: &mut impl ObjectStore,
+        actor: &str,
+        guard: &Guard,
+        destination: &str,
+        config: &Membership,
+        votes: &[Vote],
+    ) -> Result<Record> {
+        let proposal = propose(store, actor, guard, destination)?;
+        config
+            .verify(
+                &proposal.transition,
+                votes,
+                guard.epoch,
+                &proposal.parent,
+                &proposal.replacement,
+            )
+            .map_err(|_| Error::Invalid)?;
+        write_record(store, &proposal.next, Condition::Match(proposal.version))?;
+        Ok(proposal.next)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,5 +325,53 @@ mod tests {
         let b = read(&s, "x").unwrap();
         assert_eq!(b.owner, "winner");
         assert_eq!(b.payload, vec![1]);
+    }
+
+    #[cfg(feature = "quorum")]
+    #[test]
+    fn two_votes_fence_a_transfer_and_still_require_cas() {
+        use atto_consensus::Membership;
+        use ed25519_dalek::SigningKey;
+        let keys = [1u8, 2, 3].map(|n| SigningKey::from_bytes(&[n; 32]));
+        let config = Membership::new([0; 32], keys.each_ref().map(|k| k.verifying_key())).unwrap();
+        let mut s = Race {
+            inner: MemoryStore::default(),
+            compete: false,
+        };
+        let guard = create(&mut s, "x", "old", vec![1]).unwrap().guard();
+        let p = quorum::propose(&s, "x", &guard, "next").unwrap();
+        let mut journal = MemoryStore::default();
+        let votes = keys[..2]
+            .iter()
+            .map(|k| {
+                config
+                    .vote(&mut journal, k, guard.epoch, &p.parent, &p.transition)
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            quorum::transfer(&mut s, "x", &guard, "other", &config, &votes),
+            Err(Error::Invalid)
+        );
+        assert_eq!(
+            quorum::transfer(&mut s, "x", &guard, "next", &config, &votes[..1]),
+            Err(Error::Invalid)
+        );
+        let mut race = Race {
+            inner: MemoryStore::default(),
+            compete: false,
+        };
+        create(&mut race, "x", "old", vec![1]).unwrap();
+        race.compete = true;
+        assert_eq!(
+            quorum::transfer(&mut race, "x", &guard, "next", &config, &votes),
+            Err(Error::Storage(StorageError::PreconditionFailed))
+        );
+        let updated = quorum::transfer(&mut s, "x", &guard, "next", &config, &votes).unwrap();
+        assert_eq!((updated.owner.as_str(), updated.epoch), ("next", 2));
+        assert_eq!(
+            quorum::transfer(&mut s, "x", &guard, "next", &config, &votes),
+            Err(Error::Stale)
+        );
     }
 }
