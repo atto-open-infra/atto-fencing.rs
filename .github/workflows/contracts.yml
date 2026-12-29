@@ -1,0 +1,61 @@
+name: Coordination contract qualification
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-spec
+          ref: 2e91277ade37f95cfeadfba436f91414c9d80409
+          persist-credentials: false
+      - run: node --test tests/coordination-v1.test.mjs
+      - name: Check safety and reject both weakened protocols
+        working-directory: formal
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o "$RUNNER_TEMP/tla.jar"
+          sha256sum "$RUNNER_TEMP/tla.jar"
+          tlc() {
+            java -cp "$RUNNER_TEMP/tla.jar" tlc2.TLC -workers 1 -config ActorCoordination.cfg ActorCoordination.tla
+          }
+          cp ActorCoordination.tla original
+          tlc
+          sed 's/writer = epoch$/TRUE/' original > ActorCoordination.tla
+          if tlc > fence.log 2>&1; then exit 1; fi
+          grep -F 'Invariant Fenced is violated' fence.log
+          sed "s/votes = Participants)/Cardinality(votes) >= 2)/" original > ActorCoordination.tla
+          if tlc > quorum.log 2>&1; then exit 1; fi
+          grep -F 'Invariant Unanimity is violated' quorum.log
+  scalar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-common-source
+          ref: c7e1dd27e2903e507eb0ee0192f83b9607403b99
+          path: common
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-source.js
+          ref: bb3967753811c9fd3084bdcad258e1de3e022b20
+          path: js
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-source.mini
+          ref: 0519b42c21649cc251456837a5122dde04999835
+          path: mini
+          persist-credentials: false
+      - working-directory: common
+        run: |
+          node --test tests/library-layers.test.mjs tests/canonical-stdlib-bytes.test.mjs
+          rustc --edition=2021 --test -D warnings tests/stdlib_profiles.rs -o "$RUNNER_TEMP/profiles"
+          "$RUNNER_TEMP/profiles"
+      - run: cargo build --locked --manifest-path mini/Cargo.toml
+      - run: node common/fixtures/coordination/parity.mjs js mini/target/debug/atto-mini
