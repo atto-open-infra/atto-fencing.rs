@@ -8,3 +8,12 @@ rust-version = "1.70"
 atto-object-store = { git = "https://github.com/atto-open-infra/atto-object-store.rs.git", rev = "401689d9b568f9afca3654e0006a25e2abb3cc9c" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+atto-consensus = { git = "https://github.com/atto-open-infra/atto-consensus.rs.git", rev = "57f973659c5a9513b80beca2744053d78d84c464", optional = true }
+sha2 = { version = "0.10", optional = true }
+
+[features]
+quorum = ["dep:atto-consensus", "dep:sha2"]
+
+[dev-dependencies]
+ed25519-dalek = "2.2"
