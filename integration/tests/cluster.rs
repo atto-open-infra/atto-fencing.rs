@@ -60,6 +60,54 @@ fn cluster() {
         return;
     }
     let mut store = connect().unwrap();
+    // Each child connects through a different cluster member. Only definite
+    // precondition failures permit automatic retry.
+    let counter = "shared-counter";
+    if phase == "contend" {
+        for _ in 0..5 {
+            let until = Instant::now() + Duration::from_secs(15);
+            loop {
+                assert!(Instant::now() < until, "contention did not settle");
+                let r = authority::read(&store, counter).unwrap();
+                let t = transaction::begin(&store, counter, &r.guard());
+                if matches!(t, Err(authority::Error::Stale)) {
+                    continue;
+                }
+                let mut tx = t.unwrap();
+                let value = tx.read(1).unwrap().unwrap_or(0);
+                tx.stage(1, Some(value + 1)).unwrap();
+                match tx.commit(&mut store) {
+                    Ok(_) => break,
+                    Err(
+                        authority::Error::Stale
+                        | authority::Error::Storage(atto_object_store::Error::PreconditionFailed),
+                    ) => continue,
+                    Err(e) => panic!("ambiguous transaction: {e:?}"),
+                }
+            }
+        }
+        return;
+    }
+    if phase == "create" {
+        authority::create(&mut store, counter, "shared", vec![]).unwrap();
+        let children: Vec<_> = (1..=3)
+            .map(|member| {
+                std::process::Command::new(env::current_exe().unwrap())
+                    .args(["--exact", "cluster", "--ignored", "--nocapture"])
+                    .env("ATTO_PHASE", "contend")
+                    .env("ATTO_NODE", member.to_string())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        for mut child in children {
+            assert!(child.wait().unwrap().success())
+        }
+    }
+    let observed = authority::read(&store, counter).unwrap();
+    let mut check = transaction::begin(&store, counter, &observed.guard()).unwrap();
+    assert_eq!((observed.revision, check.read(1).unwrap()), (15, Some(15)));
+    println!("15 contended increments preserved during {phase}");
     let actor = "accounts";
     match phase.as_str() {
         "create" => {
