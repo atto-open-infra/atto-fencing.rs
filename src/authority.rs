@@ -21,6 +21,7 @@ pub struct Record {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Guard {
+    actor: String,
     pub owner: String,
     pub epoch: u64,
     pub revision: u64,
@@ -28,6 +29,7 @@ pub struct Guard {
 impl Record {
     pub fn guard(&self) -> Guard {
         Guard {
+            actor: self.actor.clone(),
             owner: self.owner.clone(),
             epoch: self.epoch,
             revision: self.revision,
