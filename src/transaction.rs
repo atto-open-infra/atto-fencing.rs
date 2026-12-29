@@ -184,3 +184,82 @@ mod tests {
         assert_eq!(tx.commit(&mut s), Err(Error::Stale));
     }
 }
+
+#[cfg(all(test, feature = "quorum"))]
+mod partitions {
+    use super::*;
+    use crate::authority::quorum;
+    use atto_consensus::Membership;
+    use atto_object_store::MemoryStore;
+    use ed25519_dalek::SigningKey;
+
+    // Exhaust every nontrivial bipartition. Each signer retains its own journal.
+    // This simulates connectivity by restricting delivery, without a network.
+    #[test]
+    fn minority_cannot_transfer_or_replay_after_heal() {
+        let keys = [1u8, 2, 3].map(|n| SigningKey::from_bytes(&[n; 32]));
+        let group = Membership::new([7; 32], keys.each_ref().map(|k| k.verifying_key())).unwrap();
+        for isolated in 0..3 {
+            let mut store = MemoryStore::default();
+            let mut logs: [MemoryStore; 3] = std::array::from_fn(|_| MemoryStore::default());
+            let guard = authority::create(&mut store, "a", "origin", vec![])
+                .unwrap()
+                .guard();
+            let mut pending = begin(&store, "a", &guard).unwrap();
+            pending.stage(1, Some(8)).unwrap();
+            let left = quorum::propose(&store, "a", &guard, "minority").unwrap();
+            let right = quorum::propose(&store, "a", &guard, "majority").unwrap();
+            let minority = [group
+                .vote(
+                    &mut logs[isolated],
+                    &keys[isolated],
+                    guard.epoch,
+                    &left.parent,
+                    &left.transition,
+                )
+                .unwrap()];
+            assert_eq!(
+                quorum::transfer(&mut store, "a", &guard, "minority", &group, &minority),
+                Err(Error::Invalid)
+            );
+            let mut majority = Vec::new();
+            for (i, key) in keys.iter().enumerate() {
+                if i == isolated {
+                    continue;
+                }
+                majority.push(
+                    group
+                        .vote(
+                            &mut logs[i],
+                            key,
+                            guard.epoch,
+                            &right.parent,
+                            &right.transition,
+                        )
+                        .unwrap(),
+                );
+                assert!(group
+                    .vote(
+                        &mut logs[i],
+                        key,
+                        guard.epoch,
+                        &left.parent,
+                        &left.transition
+                    )
+                    .is_err());
+            }
+            let next =
+                quorum::transfer(&mut store, "a", &guard, "majority", &group, &majority).unwrap();
+            assert_eq!(pending.commit(&mut store), Err(Error::Stale));
+            assert_eq!(
+                quorum::transfer(&mut store, "a", &guard, "minority", &group, &minority),
+                Err(Error::Stale)
+            );
+            assert_eq!(authority::read(&store, "a").unwrap(), next);
+            let mut tx = begin(&store, "a", &next.guard()).unwrap();
+            assert_eq!(tx.read(1), Ok(None));
+            tx.stage(1, Some(9)).unwrap();
+            tx.commit(&mut store).unwrap();
+        }
+    }
+}
